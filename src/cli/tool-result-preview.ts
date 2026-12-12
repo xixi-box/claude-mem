@@ -5,8 +5,9 @@
  *
  * Lines are picked by rule first (failures and non-zero exit codes, then check
  * results, then warnings) for half the room, then the last and first line, then
- * whichever lines are worded least like the rest of the log. Every gap is marked with its line numbers and the top says how
- * many lines, failures and warnings are missing. No model is called.
+ * whichever lines are worded least like the rest of the log. Every gap is
+ * marked with its line numbers, and the top says how many lines, failures and
+ * warnings are shown out of how many. No model is called.
  */
 
 /**
@@ -18,8 +19,8 @@ export const TOOL_RESULT_PREVIEW_CHARACTER_LIMIT = 2_000;
 
 /**
  * The most one line may take; a longer line is cut around what matched. The
- * smallest size that missed no failure worded like one in scripts/evaluate-tool-result-preview.ts,
- * which prints the misses for each size it tries.
+ * smallest size tried in scripts/evaluate-tool-result-preview.ts that missed no
+ * failure the rules have a word for (200 missed 30 of 150, 300 missed none).
  */
 export const TOOL_RESULT_PREVIEW_LINE_CHARACTER_LIMIT = 300;
 
