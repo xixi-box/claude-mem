@@ -46,7 +46,7 @@ export const HOOK_EXIT_CODES = {
 } as const;
 
 /** High-frequency tool hooks that fire on nearly every Claude Code action. */
-export const TOOL_HOOK_EVENTS = ['observation', 'file-context'] as const;
+export const TOOL_HOOK_EVENTS = ['observation', 'file-context', 'tool-result-preview'] as const;
 export type ToolHookEvent = (typeof TOOL_HOOK_EVENTS)[number];
 
 function isEnvFlagOn(value: string | undefined): boolean {

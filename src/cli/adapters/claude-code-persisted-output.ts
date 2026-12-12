@@ -1,4 +1,4 @@
-import { closeSync, openSync, readSync, realpathSync, statSync } from 'fs';
+import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'fs';
 import { homedir } from 'os';
 import path from 'path';
 import { OBS_PROMPT_FIELD_MAX_CHARS, OBS_PROMPT_FIELD_TAIL_RATIO } from '../../sdk/prompts.js';
@@ -25,6 +25,35 @@ function isClaudeToolResult(file: string): boolean {
   const relative = path.relative(projects, file);
   if (relative === '' || path.isAbsolute(relative) || relative.split(path.sep)[0] === '..') return false;
   return path.basename(path.dirname(file)) === 'tool-results';
+}
+
+// The preview hook reads the harness file once to find a failure anywhere in
+// the log. Bound it so an unusually large file cannot turn one Bash hook into a
+// multi-hundred-millisecond read; the original stays available at its path.
+const MAX_PERSISTED_PREVIEW_BYTES = 32 * 1024 * 1024;
+
+/**
+ * The full host-saved Bash output, when Claude Code wrote one under its own
+ * `projects/.../tool-results/` directory. The adapter's head/tail repair runs
+ * before the handler, so the handler cannot recover a middle failure from
+ * `stdout` alone; this reads the original file instead.
+ */
+export function readClaudePersistedOutputFile(toolResponse: unknown): { path: string; text: string } | null {
+  if (!toolResponse || typeof toolResponse !== 'object' || Array.isArray(toolResponse)) return null;
+  const persistedOutputPath = (toolResponse as Record<string, unknown>).persistedOutputPath;
+  if (typeof persistedOutputPath !== 'string' || persistedOutputPath === '') return null;
+  try {
+    const file = realpathSync(persistedOutputPath);
+    if (!isClaudeToolResult(file)) return null;
+    const stat = statSync(file);
+    if (!stat.isFile() || stat.size === 0 || stat.size > MAX_PERSISTED_PREVIEW_BYTES) return null;
+    return { path: file, text: readFileSync(file, 'utf8') };
+  } catch (error: unknown) {
+    logger.debug('HOOK', 'Persisted tool output unreadable for preview; keeping the response text', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  }
 }
 
 export function withPersistedOutputTail(toolResponse: unknown): unknown {

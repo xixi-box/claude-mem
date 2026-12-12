@@ -18,21 +18,9 @@ import { createHash } from 'crypto';
 import { logger } from '../../utils/logger.js';
 import { DEFAULT_PLATFORM_SOURCE, normalizePlatformSource } from '../../shared/platform-source.js';
 import { isRecursiveMemoryTool } from '../../shared/memory-retrieval-tools.js';
+import { MAX_TOOL_PAYLOAD_BYTES } from '../../shared/tool-use-limits.js';
 export { isRecursiveMemoryTool } from '../../shared/memory-retrieval-tools.js';
-
-/**
- * Soft cap per stored payload field. The Pro hook envelope already truncates
- * `tool_input` / `tool_response` to 16 KB each on the wire
- * (`cowork/PRO-ENDPOINT-SPEC.md`), but the local worker path does not, and a
- * single Read of a large file would otherwise pin megabytes into a table that
- * — unlike `pending_messages` — is never drained. 64 KB keeps the in-row shape
- * the plan asked for (no blob sidecar) while bounding growth.
- *
- * Truncated values get a `…[truncated: N bytes]` marker so a reader can tell a
- * clipped payload from one that legitimately ends there. A truncated value is
- * NOT valid JSON any more; `get_tool_uses` consumers must tolerate that.
- */
-export const MAX_TOOL_PAYLOAD_BYTES = 64 * 1024;
+export { MAX_TOOL_PAYLOAD_BYTES } from '../../shared/tool-use-limits.js';
 
 /**
  * claude-mem's own read tools, which must never be backed up into this table.
@@ -118,6 +106,9 @@ export interface ToolUseQueryFilters {
 /**
  * UTF-8-safe byte truncation. Match the oversized-prompt guard's semantics:
  * retain only whole code points and report the original payload's byte size.
+ * Truncated values get a `…[truncated: N bytes]` marker so a reader can tell a
+ * clipped payload from one that legitimately ends there. A truncated value is
+ * NOT valid JSON any more; `get_tool_uses` consumers must tolerate that.
  */
 export function truncatePayload(value: string, maxBytes: number = MAX_TOOL_PAYLOAD_BYTES): string {
   const byteLength = Buffer.byteLength(value, 'utf8');
