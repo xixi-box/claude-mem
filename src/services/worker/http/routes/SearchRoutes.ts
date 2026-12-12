@@ -45,7 +45,8 @@ interface ContextInjectRender {
   cacheable: boolean;
   readKeys?: string[];
 }
-import { buildWorkStateContextSection } from '../../../context/sections/WorkStateRenderer.js';
+import { buildWorkStateContextSection, renderCompactionWorkStateLines } from '../../../context/sections/WorkStateRenderer.js';
+import { buildCompactionNote, isCompactionNoteEnabled } from '../../../../shared/compaction-note.js';
 import { isWorkStateEnabled } from '../../../../shared/work-state-setting.js';
 import { isWelcomeHintEnabled } from '../../../../shared/welcome-hint-setting.js';
 import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
@@ -469,7 +470,8 @@ export class SearchRoutes extends BaseRouteHandler {
     // "Include last message" picks the prior session's reply by excluding the
     // session that asks, so only then is its id used, and that answer stays live.
     const showLastMessage = this.showLastMessageEnabled();
-    const hostSessionId = showLastMessage && typeof req.query.sessionId === 'string' ? req.query.sessionId : undefined;
+    const hostSessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : undefined;
+    const source = req.query.source === 'compact' ? 'compact' as const : undefined;
     // An excluded checkout receives no context, whether the host names its
     // projects itself (a DSH project override) or leaves them to the worker.
     if (hostCwd.trim()) {
@@ -529,7 +531,7 @@ export class SearchRoutes extends BaseRouteHandler {
     const renderSequenceAtStart = this.contextCache?.beginRenderSequence?.();
     let rendered: ContextInjectRender;
     try {
-      rendered = await this.renderContextInjectBody({ projects, platformSource, forHuman, full, cwd: hostCwd || undefined, sessionId: hostSessionId, includePriorMessage: showLastMessage, reserveChars });
+      rendered = await this.renderContextInjectBody({ projects, platformSource, forHuman, full, cwd: hostCwd || undefined, sessionId: hostSessionId, includePriorMessage: showLastMessage, reserveChars, source });
     } catch (error) {
       const normalizedError = error instanceof Error ? error : new Error(String(error));
       // context_injected is HOOK-level (no sessionDbId in scope) → null key,
@@ -569,7 +571,7 @@ export class SearchRoutes extends BaseRouteHandler {
     if (!full && this.contextCache) {
       try {
         const keys = contextCacheKeys(projects, platformSource, forHuman, hostCwd || undefined);
-        if (showLastMessage || reserveChars > 0) {
+        if (showLastMessage || reserveChars > 0 || source === 'compact') {
           await this.contextCache.warmVariant(keys, rendered.readKeys);
         } else {
           await this.contextCache.recordLiveRender(
@@ -625,6 +627,8 @@ export class SearchRoutes extends BaseRouteHandler {
     cwd?: string;
     /** The asking host session, excluded when the prior reply is chosen. */
     sessionId?: string;
+    /** The host's SessionStart source; only a compaction adds the opt-in note. */
+    source?: 'startup' | 'resume' | 'clear' | 'compact';
     /** "Include last message" for this render; false for any block that may be cached. */
     includePriorMessage: boolean;
     reserveChars?: number;
@@ -632,7 +636,10 @@ export class SearchRoutes extends BaseRouteHandler {
     const { projects, platformSource, forHuman, full } = request;
     // Health banners change with time, and a prior reply is chosen for the
     // session that asked: a block that may carry either is served live only.
-    const cacheable = !request.includePriorMessage && observerHealthWarning(false) === '';
+    // The compaction note names this thread's prompts, so it is never cached
+    // for another session either.
+    const cacheable = request.source !== 'compact'
+      && !request.includePriorMessage && observerHealthWarning(false) === '';
 
     // The agent's open to-do lists and working state go in every answer this
     // route gives a session, the welcome hint included: in the memory block
@@ -644,9 +651,28 @@ export class SearchRoutes extends BaseRouteHandler {
     const workStateEnabled = isWorkStateEnabled(
       process.env.CLAUDE_MEM_WORK_STATE_ENABLED ?? settings.CLAUDE_MEM_WORK_STATE_ENABLED,
     );
-    const workStateSection = forHuman || !workStateEnabled
+    const workStateEntries = forHuman || !workStateEnabled ? [] : await this.readWorkStateEntries(projects);
+    let workStateSection = forHuman || !workStateEnabled
       ? ''
-      : buildWorkStateContextSection(await this.readWorkStateEntries(projects), 'placeholders');
+      : buildWorkStateContextSection(workStateEntries, 'placeholders');
+    // After a compaction an opt-in note replaces the plain open lists for this
+    // one render: it quotes this thread's own prompts and reports the project's
+    // work state as last recorded. Its characters come from the same delivery
+    // budget as the timeline, never on top of it.
+    const compactionNoteEnabled = request.source === 'compact' && isCompactionNoteEnabled(
+      process.env.CLAUDE_MEM_COMPACTION_NOTE_ENABLED ?? settings.CLAUDE_MEM_COMPACTION_NOTE_ENABLED,
+    );
+    if (compactionNoteEnabled && !forHuman) {
+      const history = request.sessionId
+        ? this.searchManager.getSessionStore().getCompactionPrompts(request.sessionId)
+        : { prompts: [], omitted: 0 };
+      const note = buildCompactionNote({
+        prompts: history.prompts,
+        omittedPrompts: history.omitted,
+        workStateLines: workStateEnabled ? renderCompactionWorkStateLines(workStateEntries, 'placeholders') : [],
+      });
+      if (note) workStateSection = note;
+    }
     const withWorkState = (text: string): string =>
       workStateSection && text ? `${workStateSection}\n\n${text}` : workStateSection || text;
 

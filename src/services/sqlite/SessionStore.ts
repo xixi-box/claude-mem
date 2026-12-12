@@ -61,7 +61,7 @@ import {
 } from './dedup-store.js';
 import { DEFAULT_PLATFORM_SOURCE, normalizePlatformSource, sortPlatformSources } from '../../shared/platform-source.js';
 import { isSubagentEvent } from '../../shared/subagent-predicate.js';
-import { findRecentDuplicateUserPrompt as findRecentDuplicateUserPromptRecord } from './prompts/get.js';
+import { findRecentDuplicateUserPrompt as findRecentDuplicateUserPromptRecord, getCompactionPromptHistory } from './prompts/get.js';
 import { normalizeStoredPromptText, MEDIA_PROMPT_PLACEHOLDER } from './prompt-storage.js';
 import { sessionFirstPrompt } from '../../shared/session-first-prompt.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
@@ -4185,6 +4185,15 @@ export class SessionStore {
       )
     `).get(sessionDbId, sessionDbId) as { at: number | null };
     return row?.at ?? null;
+  }
+
+  /**
+   * The prompts a compaction note quotes: this session's opening prompt plus
+   * its newest prompts, oldest first. `omitted` counts the rest, so a long
+   * thread's note says what it left out instead of silently dropping it.
+   */
+  getCompactionPrompts(contentSessionId: string, latestCount = 6): ReturnType<typeof getCompactionPromptHistory> {
+    return getCompactionPromptHistory(this.db, contentSessionId, latestCount);
   }
 
   getLatestPromptTextFromUserPrompts(contentSessionId: string, sessionDbId?: number): string | null {

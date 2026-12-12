@@ -490,9 +490,13 @@ describe('contextHandler SessionStart path', () => {
 
         expect(result.hookSpecificOutput?.additionalContext).toBe('context from worker');
         expect(result.systemMessage).toContain('context from worker');
+        // A compaction names its own thread and asks for the opt-in note; a
+        // startup or clear must not, so its block stays shareable.
+        const compaction = sessionSource === 'compact'
+          ? `&sessionId=session-compact-claude&source=compact` : '';
         expect(calls.map(call => call[0])).toEqual([
-          '/api/context/inject?projects=parent-project%2Crepo-project&platformSource=claude&cwd=%2Ftmp%2Frepo',
-          '/api/context/inject?projects=parent-project%2Crepo-project&platformSource=claude&cwd=%2Ftmp%2Frepo&colors=true',
+          `/api/context/inject?projects=parent-project%2Crepo-project&platformSource=claude&cwd=%2Ftmp%2Frepo${compaction}`,
+          `/api/context/inject?projects=parent-project%2Crepo-project&platformSource=claude&cwd=%2Ftmp%2Frepo${compaction}&colors=true`,
         ]);
       } finally {
         showTerminalOutput = false;

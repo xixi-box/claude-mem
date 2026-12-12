@@ -127,6 +127,16 @@ export function renderWorkStateLines(entries: WorkStateEntry[], nowEpoch: WorkSt
 }
 
 /**
+ * Lines for the compaction note. The rows are project-wide, not per thread, so
+ * each one says when it was last recorded rather than presenting it as
+ * verified. Only the lists SessionStart would show are included.
+ */
+export function renderCompactionWorkStateLines(entries: WorkStateEntry[], nowEpoch: WorkStateClock): string[] {
+  return renderWorkStateLines(entries.filter(entry => isSessionStartWorkStateList(entry.list_name)), nowEpoch)
+    .map(line => line.replace(', updated ', ', last recorded '));
+}
+
+/**
  * Whether the SessionStart section shows this list. Goals lists (owner-goals
  * and its past months), My Rules and My Focus show in My Work; their quotes
  * would fill this section. Approved rules reach agents through

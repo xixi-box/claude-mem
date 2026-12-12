@@ -468,6 +468,9 @@ export const contextHandler: EventHandler = {
     // Devin runs this on PostCompaction too, and drops a reply whose
     // hookEventName is not the event that fired.
     const hookEventName = input.hookEventName === 'PostCompaction' ? 'PostCompaction' : 'SessionStart';
+    // A compaction is the one start allowed the opt-in note about the active
+    // thread; Devin reports it as PostCompaction rather than source compact.
+    const isCompaction = input.sessionSource === 'compact' || input.hookEventName === 'PostCompaction';
     const emptyResult: HookResult = {
       hookSpecificOutput: { hookEventName, additionalContext: '' },
       exitCode: HOOK_EXIT_CODES.SUCCESS,
@@ -638,7 +641,9 @@ export const contextHandler: EventHandler = {
     const cacheNowEpochMs = Date.now();
     const cacheSource = platformSourceParam ? normalizedPlatformSource : undefined;
     const readCachedVariant = (projects: string[], colors: boolean): string | null => {
-      if (serverRuntime || projects.length === 0) return null;
+      // A compaction note is this thread's, so never serve it from a block any
+      // other session may have written.
+      if (serverRuntime || projects.length === 0 || isCompaction) return null;
       const cached = readContextCache(contextCacheKeys(projects, cacheSource, colors, cwd), cacheNowEpochMs);
       if (!cached) return null;
       const filled = fillContextPlaceholders(cached.body, cacheNowEpochMs, cached.placeholderNonce);
@@ -659,7 +664,7 @@ export const contextHandler: EventHandler = {
     // Cache first (#6403): with every project and no exclusions, the variant
     // under the last stored catalog is served without asking the worker. The
     // catalog is asked only on a miss.
-    const storedScope = serverRuntime || showLastMessage ? null : storedCatalogScope(settings, context.allProjects);
+    const storedScope = serverRuntime || showLastMessage || isCompaction ? null : storedCatalogScope(settings, context.allProjects);
     const storedHit = storedScope ? readCachedVariant(storedScope, false) : null;
     const { projects: scopeProjects, timelineSkip, cacheFallbackProjects } = storedScope && storedHit !== null
       ? { projects: storedScope, timelineSkip: null, cacheFallbackProjects: null }
@@ -681,9 +686,10 @@ export const contextHandler: EventHandler = {
       }
       return null;
     };
-    const sessionParam = showLastMessage && input.sessionId ? `&sessionId=${encodeURIComponent(input.sessionId)}` : '';
+    const sessionParam = (showLastMessage || isCompaction) && input.sessionId ? `&sessionId=${encodeURIComponent(input.sessionId)}` : '';
+    const compactionParam = isCompaction ? '&source=compact' : '';
     const noticeBudgetParam = noticeReserveChars ? `&reserveChars=${noticeReserveChars}` : '';
-    const apiPath = `/api/context/inject?${projectsQuery}${platformSourceParam}&cwd=${encodeURIComponent(cwd)}${sessionParam}${noticeBudgetParam}`;
+    const apiPath = `/api/context/inject?${projectsQuery}${platformSourceParam}&cwd=${encodeURIComponent(cwd)}${sessionParam}${compactionParam}${noticeBudgetParam}`;
     const coloredPreview = input.platform === 'claude-code';
     const colorApiPath = coloredPreview ? `${apiPath}&colors=true` : apiPath;
 
@@ -695,6 +701,7 @@ export const contextHandler: EventHandler = {
             cwd,
             projects: scopeProjects,
             ...(platformSourceParam ? { platformSource: normalizedPlatformSource } : {}),
+            ...(isCompaction ? { source: 'compact' as const } : {}),
             reserveChars: teamBriefReserveChars(settings) + noticeReserveChars,
           },
           showTerminalOutput && coloredPreview,
@@ -703,7 +710,7 @@ export const contextHandler: EventHandler = {
         )
       : null;
 
-    const cachedModelContext = showLastMessage ? null : storedHit ?? readCachedRender(false);
+    const cachedModelContext = showLastMessage || isCompaction ? null : storedHit ?? readCachedRender(false);
 
     // ponytail: Codex's MCP normally starts the worker; this one bounded
     // fallback covers cold sessions without the old startup process chain.

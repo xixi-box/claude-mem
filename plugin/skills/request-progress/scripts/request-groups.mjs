@@ -1,12 +1,7 @@
 var __defProp = Object.defineProperty;
 var __getOwnPropNames = Object.getOwnPropertyNames;
-var __esm = (fn, res, err) => function __init() {
-  if (err) throw err[0];
-  try {
-    return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
-  } catch (e) {
-    throw err = [e], e;
-  }
+var __esm = (fn, res) => function __init() {
+  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
 };
 var __export = (target, all) => {
   for (var name in all)
@@ -1271,6 +1266,8 @@ var init_SettingsDefaultsManager = __esm({
         // 'false' = no work-state section at SessionStart and no work_state_* MCP tools, for hosts that track work their own way
         CLAUDE_MEM_WORK_STATE_BATCH_ENABLED: "false",
         // opt-in grouped writes: only 'true' adds the `items` form to work_state_write
+        CLAUDE_MEM_COMPACTION_NOTE_ENABLED: "false",
+        // opt-in: after a compaction, open the block with this thread's own prompts and the project's last recorded work state
         CLAUDE_MEM_ENRICH_ALL_TOOLS: "false",
         // opt-in: only 'true' extends error enrichment to third-party OpenCode tools
         CLAUDE_MEM_AUTO_CLEAR_ENABLED: "false",
