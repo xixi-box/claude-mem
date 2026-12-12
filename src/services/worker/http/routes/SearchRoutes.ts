@@ -38,6 +38,21 @@ import type { ContextCacheService, ContextVariantRender } from '../../ContextCac
 import { ContextReadTimeoutError, type ContextReadWorkerClient } from '../../../context/ContextReadWorkerClient.js';
 import type { WorkStateEntry } from '../../../sqlite/work-state.js';
 
+interface ContextInjectRequest {
+  projects: string[];
+  platformSource: string | undefined;
+  forHuman: boolean;
+  full: boolean;
+  cwd?: string;
+  /** The asking host session, excluded when the prior reply is chosen. */
+  sessionId?: string;
+  /** "Include last message" for this render; false for any block that may be cached. */
+  includePriorMessage: boolean;
+  reserveChars?: number;
+  /** A compaction note in place of the open work-state lists, and the length the whole block may have with it. */
+  compactionNote?: { text: string; maxBodyChars: number };
+}
+
 interface ContextInjectRender {
   /** The block with its time placeholders. */
   body: string;
@@ -45,8 +60,12 @@ interface ContextInjectRender {
   cacheable: boolean;
   readKeys?: string[];
 }
-import { buildWorkStateContextSection, renderCompactionWorkStateLines } from '../../../context/sections/WorkStateRenderer.js';
-import { buildCompactionNote, isCompactionNoteEnabled } from '../../../../shared/compaction-note.js';
+import {
+  buildWorkStateContextSection,
+  COMPACTION_NOTE_WORK_STATE_HEADING,
+  WORK_STATE_SECTION_CHARACTER_LIMIT,
+} from '../../../context/sections/WorkStateRenderer.js';
+import { buildCompactionNote } from '../../../../shared/compaction-note.js';
 import { isWorkStateEnabled } from '../../../../shared/work-state-setting.js';
 import { isWelcomeHintEnabled } from '../../../../shared/welcome-hint-setting.js';
 import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
@@ -470,8 +489,7 @@ export class SearchRoutes extends BaseRouteHandler {
     // "Include last message" picks the prior session's reply by excluding the
     // session that asks, so only then is its id used, and that answer stays live.
     const showLastMessage = this.showLastMessageEnabled();
-    const hostSessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : undefined;
-    const source = req.query.source === 'compact' ? 'compact' as const : undefined;
+    const hostSessionId = showLastMessage && typeof req.query.sessionId === 'string' ? req.query.sessionId : undefined;
     // An excluded checkout receives no context, whether the host names its
     // projects itself (a DSH project override) or leaves them to the worker.
     if (hostCwd.trim()) {
@@ -504,6 +522,14 @@ export class SearchRoutes extends BaseRouteHandler {
     const reserveChars = Number.isFinite(rawReserve)
       ? Math.min(CONTEXT_OUTPUT_LIMIT, Math.max(0, Math.floor(rawReserve))) : 0;
     const platformSource = this.getOptionalPlatformSourceFromRequest(req);
+    // Only a hook with CLAUDE_MEM_COMPACTION_NOTE_ENABLED on names these. The
+    // host is named on its own because `platformSource` is left out when the
+    // timeline covers every host, and two hosts can share a session id.
+    const compactedSessionId = SearchRoutes.firstString(req.query.compactedSessionId);
+    const compactedSessionPlatformSource = SearchRoutes.firstString(req.query.compactedSessionPlatformSource);
+    const compactedThread = !forHuman && compactedSessionId && compactedSessionPlatformSource
+      ? { contentSessionId: compactedSessionId, platformSource: compactedSessionPlatformSource }
+      : null;
 
     if (!projectsParam) {
       this.badRequest(res, 'Project(s) parameter is required');
@@ -531,7 +557,9 @@ export class SearchRoutes extends BaseRouteHandler {
     const renderSequenceAtStart = this.contextCache?.beginRenderSequence?.();
     let rendered: ContextInjectRender;
     try {
-      rendered = await this.renderContextInjectBody({ projects, platformSource, forHuman, full, cwd: hostCwd || undefined, sessionId: hostSessionId, includePriorMessage: showLastMessage, reserveChars, source });
+      const request = { projects, platformSource, forHuman, full, cwd: hostCwd || undefined, sessionId: hostSessionId, includePriorMessage: showLastMessage, reserveChars };
+      rendered = await this.renderContextInjectBody(request);
+      if (compactedThread) rendered = await this.withCompactionNote(rendered, request, compactedThread);
     } catch (error) {
       const normalizedError = error instanceof Error ? error : new Error(String(error));
       // context_injected is HOOK-level (no sessionDbId in scope) → null key,
@@ -566,12 +594,13 @@ export class SearchRoutes extends BaseRouteHandler {
     // answer with the prior reply is not persisted either, since the reply was
     // chosen for this session: its variant is warmed instead, without a reply.
     // A per-session notice reserve must not replace the normal cache variant,
-    // but still learns and warms that variant for later offline sessions.
+    // but still learns and warms that variant for later offline sessions. Nor
+    // must a compaction note, which quotes one thread's prompts.
     const respondedAtEpochMs = Date.now();
     if (!full && this.contextCache) {
       try {
         const keys = contextCacheKeys(projects, platformSource, forHuman, hostCwd || undefined);
-        if (showLastMessage || reserveChars > 0 || source === 'compact') {
+        if (showLastMessage || reserveChars > 0 || compactedThread) {
           await this.contextCache.warmVariant(keys, rendered.readKeys);
         } else {
           await this.contextCache.recordLiveRender(
@@ -619,27 +648,11 @@ export class SearchRoutes extends BaseRouteHandler {
    * placeholders (shared/context-cache.ts): the live route fills them on send,
    * the hook fills them when it reads the cached copy.
    */
-  private async renderContextInjectBody(request: {
-    projects: string[];
-    platformSource: string | undefined;
-    forHuman: boolean;
-    full: boolean;
-    cwd?: string;
-    /** The asking host session, excluded when the prior reply is chosen. */
-    sessionId?: string;
-    /** The host's SessionStart source; only a compaction adds the opt-in note. */
-    source?: 'startup' | 'resume' | 'clear' | 'compact';
-    /** "Include last message" for this render; false for any block that may be cached. */
-    includePriorMessage: boolean;
-    reserveChars?: number;
-  }): Promise<ContextInjectRender> {
+  private async renderContextInjectBody(request: ContextInjectRequest): Promise<ContextInjectRender> {
     const { projects, platformSource, forHuman, full } = request;
     // Health banners change with time, and a prior reply is chosen for the
     // session that asked: a block that may carry either is served live only.
-    // The compaction note names this thread's prompts, so it is never cached
-    // for another session either.
-    const cacheable = request.source !== 'compact'
-      && !request.includePriorMessage && observerHealthWarning(false) === '';
+    const cacheable = !request.includePriorMessage && observerHealthWarning(false) === '';
 
     // The agent's open to-do lists and working state go in every answer this
     // route gives a session, the welcome hint included: in the memory block
@@ -651,28 +664,9 @@ export class SearchRoutes extends BaseRouteHandler {
     const workStateEnabled = isWorkStateEnabled(
       process.env.CLAUDE_MEM_WORK_STATE_ENABLED ?? settings.CLAUDE_MEM_WORK_STATE_ENABLED,
     );
-    const workStateEntries = forHuman || !workStateEnabled ? [] : await this.readWorkStateEntries(projects);
-    let workStateSection = forHuman || !workStateEnabled
+    const workStateSection = request.compactionNote ? request.compactionNote.text : forHuman || !workStateEnabled
       ? ''
-      : buildWorkStateContextSection(workStateEntries, 'placeholders');
-    // After a compaction an opt-in note replaces the plain open lists for this
-    // one render: it quotes this thread's own prompts and reports the project's
-    // work state as last recorded. Its characters come from the same delivery
-    // budget as the timeline, never on top of it.
-    const compactionNoteEnabled = request.source === 'compact' && isCompactionNoteEnabled(
-      process.env.CLAUDE_MEM_COMPACTION_NOTE_ENABLED ?? settings.CLAUDE_MEM_COMPACTION_NOTE_ENABLED,
-    );
-    if (compactionNoteEnabled && !forHuman) {
-      const history = request.sessionId
-        ? this.searchManager.getSessionStore().getCompactionPrompts(request.sessionId)
-        : { prompts: [], omitted: 0 };
-      const note = buildCompactionNote({
-        prompts: history.prompts,
-        omittedPrompts: history.omitted,
-        workStateLines: workStateEnabled ? renderCompactionWorkStateLines(workStateEntries, 'placeholders') : [],
-      });
-      if (note) workStateSection = note;
-    }
+      : buildWorkStateContextSection(await this.readWorkStateEntries(projects), 'placeholders');
     const withWorkState = (text: string): string =>
       workStateSection && text ? `${workStateSection}\n\n${text}` : workStateSection || text;
 
@@ -715,13 +709,62 @@ export class SearchRoutes extends BaseRouteHandler {
       workStateSection,
       // Room for what the hook adds ahead of this body once the install is in
       // a team (the TeamBrain brief). Env first, as the hook reads it.
-      reserveChars: (request.reserveChars ?? 0) + teamBriefReserveChars({
-        CLAUDE_MEM_TEAMBRAIN_URL: process.env.CLAUDE_MEM_TEAMBRAIN_URL ?? settings.CLAUDE_MEM_TEAMBRAIN_URL,
-      }),
+      // A compaction note's block is held to the ordinary block it replaces,
+      // which was already fitted with that room left.
+      reserveChars: request.compactionNote
+        ? CONTEXT_OUTPUT_LIMIT - request.compactionNote.maxBodyChars
+        : (request.reserveChars ?? 0) + teamBriefReserveChars({
+          CLAUDE_MEM_TEAMBRAIN_URL: process.env.CLAUDE_MEM_TEAMBRAIN_URL ?? settings.CLAUDE_MEM_TEAMBRAIN_URL,
+        }),
       timePlaceholders: true,
       includePriorMessage: request.includePriorMessage,
     }, forHuman, { execution: this.contextReader ? 'worker' : 'inline', reader: this.contextReader ?? undefined });
     return { body: contextResult.text, stats: contextResult.stats, cacheable, ...(contextResult.readKeys ? { readKeys: contextResult.readKeys } : {}) };
+  }
+
+  /**
+   * The ordinary block with its open work-state lists replaced by a record of
+   * what the compacted thread was asked (CLAUDE_MEM_COMPACTION_NOTE_ENABLED).
+   * The note takes the lists' place and their character limit, and what it
+   * needs beyond their length comes out of the timeline, so the block is never
+   * longer than `ordinary`. `ordinary` is returned when there is nothing to
+   * quote, no room to quote it in, or the note fails: memory comes first.
+   */
+  private async withCompactionNote(
+    ordinary: ContextInjectRender,
+    request: ContextInjectRequest,
+    thread: { contentSessionId: string; platformSource: string },
+  ): Promise<ContextInjectRender> {
+    try {
+      const history = this.searchManager.getSessionStore().getMainThreadPrompts(thread.contentSessionId, thread.platformSource);
+      if (!history || history.prompts.length === 0) return ordinary;
+      const settings = this.getCachedSettings();
+      const workStateEntries = isWorkStateEnabled(process.env.CLAUDE_MEM_WORK_STATE_ENABLED ?? settings.CLAUDE_MEM_WORK_STATE_ENABLED)
+        ? await this.readWorkStateEntries(request.projects)
+        : [];
+      const now = Date.now();
+      const maxBodyChars = fillContextPlaceholders(ordinary.body, now).length;
+      const render = async (characterLimit: number) => {
+        const text = buildCompactionNote({
+          ...history,
+          renderWorkState: room => buildWorkStateContextSection(workStateEntries, now, room, COMPACTION_NOTE_WORK_STATE_HEADING),
+          characterLimit,
+        });
+        if (!text) return null;
+        const rendered = await this.renderContextInjectBody({ ...request, compactionNote: { text, maxBodyChars } });
+        return { rendered, noteLength: text.length, excess: fillContextPlaceholders(rendered.body, now).length - maxBodyChars };
+      };
+      let attempt = await render(WORK_STATE_SECTION_CHARACTER_LIMIT);
+      // Over means the timeline is already down to what the fitter never
+      // drops, so the note gives up the rest itself.
+      if (attempt && attempt.excess > 0) attempt = await render(attempt.noteLength - attempt.excess);
+      return attempt && attempt.excess <= 0 ? attempt.rendered : ordinary;
+    } catch (error) {
+      logger.warn('HTTP', 'Could not add the compaction note; the thread gets the ordinary block', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return ordinary;
+    }
   }
 
   private handleSemanticContext = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {

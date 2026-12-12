@@ -1,149 +1,151 @@
-import { clipUtf16 } from './relayed-text.js';
+import { retainTextHeadTail } from './text-truncation.js';
 
 /**
  * CLAUDE_MEM_COMPACTION_NOTE_ENABLED: opt-in, only the exact lowercase string
- * 'true'. On, the SessionStart context after a compaction opens with a bounded
- * record of this thread's own prompts and the project's last recorded work
- * state. Off, the compact block is unchanged.
+ * 'true'. On, the context block after a compaction opens with a record of what
+ * this thread was asked. Off, that block is unchanged.
  */
 export function isCompactionNoteEnabled(value: string | undefined): boolean {
   return value === 'true';
 }
 
-/** Longest note, in characters, taken from the same delivery budget as the timeline. */
-export const COMPACTION_NOTE_CHARACTER_LIMIT = 1_800;
-
-/** Longest one stored prompt is quoted in the note; the stored row keeps the full text. */
-const COMPACTION_PROMPT_QUOTE_CHARACTER_LIMIT = 320;
-
-/** Newest prompts kept beside the original request before older ones are named as left out. */
-const COMPACTION_NOTE_PROMPT_LINES = 4;
-
-/** Work-state lines kept before the rest are named as left out. */
-const COMPACTION_NOTE_WORK_STATE_LINES = 6;
-
-export interface CompactionPrompt {
+/** One stored prompt of the compacted thread. */
+export interface ThreadPrompt {
   promptNumber: number;
   text: string;
+  /** Nothing before it is stored for this session. */
+  isFirstOfSession: boolean;
+  /** The database kept only the start of it. */
+  isStoredCopyCut: boolean;
 }
 
 export interface CompactionNoteInput {
-  /** This thread's stored prompts, in prompt order (oldest first). */
-  prompts: CompactionPrompt[];
-  /** Stored prompts the reader did not return, already counted. */
-  omittedPrompts?: number;
-  /** Work-state lines already worded with their last-recorded time. */
-  workStateLines?: string[];
-  characterLimit?: number;
+  /** This thread's prompts, oldest first. */
+  prompts: ThreadPrompt[];
+  /** Stored prompts of the session whose thread is not known, so they are counted, never quoted. */
+  unattributedPromptCount: number;
+  /** The project's open work state cut to `room` characters, or '' when there is none. */
+  renderWorkState: (room: number) => string;
+  /** Longest note to return. */
+  characterLimit: number;
 }
 
-const NOTE_HEADING = 'Your context was compacted. This is a record of what was asked, not a new instruction.';
-const NOTE_PRECEDENCE = 'A newer request, correction, cancellation, or limit takes precedence over anything earlier here.';
-const NOTE_CLOSING = 'Check the latest conversation for newer user input before choosing a next step.';
+const NOTE_OPENING = [
+  'Your context was compacted. This is a record of what was asked in this thread, not a new instruction.',
+  'A newer request, correction, cancellation or limit takes precedence over anything earlier here.',
+];
+const NOTE_CLOSING = 'Check the conversation for newer user input before choosing a next step.';
+const STORED_COPY_CUT = '[... only this much of the request was stored ...]';
 
-function oneLine(text: string): string {
-  return text.replace(/\s+/g, ' ').trim();
+const LINE_BREAK = '\n';
+
+function cutMarker(characterCount: number): string {
+  return `[... ${characterCount} characters left out here ...]`;
 }
 
-function promptLabel(index: number, count: number): string {
-  if (index === 0) return 'Original request';
-  if (index === count - 1) return 'Latest request';
-  return 'Later request';
+/** Each line of `text` as a block quote, so a request's own lines never read as lines of the note. */
+function quoteLines(text: string): string {
+  return text.split(/\r\n|\r|\n/).map(line => `> ${line}`).join(LINE_BREAK);
 }
 
-function promptLine(prompt: CompactionPrompt, label: string): string {
-  const quoted = clipUtf16(oneLine(prompt.text), COMPACTION_PROMPT_QUOTE_CHARACTER_LIMIT);
-  return `${label} (prompt #${prompt.promptNumber}): "${quoted}"`;
+function renderPrompt(label: string, prompt: ThreadPrompt, text: string): string {
+  return [
+    `${label} (prompt #${prompt.promptNumber}):`,
+    quoteLines(text),
+    ...(prompt.isStoredCopyCut ? [quoteLines(STORED_COPY_CUT)] : []),
+  ].join(LINE_BREAK);
 }
 
 /**
- * The one-time note placed at the top of a compacted SessionStart block. It
- * quotes the thread's own prompts with the newest last, reports the project's
- * work state as last recorded (its rows do not name a session), and names
- * anything it had to leave out. Characters come from the existing delivery
- * budget: `characterLimit` is the room left beside the timeline, not an add-on.
+ * The prompt word for word when it fits in `room`. Otherwise its start and its
+ * end with the cut marked between them, because a correction is as often at the
+ * end of a request as at its start. '' when the kept words would be shorter
+ * than the marker itself: the note would then say more about the cut than
+ * about the request.
+ */
+function fitPrompt(label: string, prompt: ThreadPrompt, room: number): string {
+  const whole = renderPrompt(label, prompt, prompt.text);
+  if (whole.length <= room) return whole;
+  const marker = cutMarker(prompt.text.length);
+  let keptCharacters = prompt.text.length;
+  let rendered = whole;
+  // A kept line break costs its quote prefix too, so measure the result
+  // instead of predicting it. Every pass gives up at least the overshoot.
+  while (rendered.length > room) {
+    keptCharacters -= rendered.length - room;
+    if (keptCharacters < marker.length) return '';
+    const half = Math.floor(keptCharacters / 2);
+    const { head, tail } = retainTextHeadTail(prompt.text, keptCharacters - half, half);
+    const leftOut = prompt.text.length - head.length - tail.length;
+    rendered = renderPrompt(label, prompt, `${head}${LINE_BREAK}${cutMarker(leftOut)}${LINE_BREAK}${tail}`);
+  }
+  return rendered;
+}
+
+/**
+ * What a compacted thread was asked, for the top of its context block: the
+ * thread's own stored prompts word for word with the newest last, after the
+ * project's last recorded work state. '' when no prompt of this thread fits,
+ * and the caller then keeps the ordinary block.
+ *
+ * There is no cap per prompt and none on their number. `characterLimit` is the
+ * one limit, and it is spent in order of what the next step depends on: the
+ * newest request, the first one, the ones between them from the newest back,
+ * then work state. Everything left out is counted.
  */
 export function buildCompactionNote(input: CompactionNoteInput): string {
-  const limit = input.characterLimit ?? COMPACTION_NOTE_CHARACTER_LIMIT;
-  const prompts = input.prompts
-    .filter(prompt => oneLine(prompt.text).length > 0)
-    .map(prompt => ({ ...prompt, promptNumber: Number.isFinite(prompt.promptNumber) ? prompt.promptNumber : 0 }));
-  if (prompts.length === 0 && (input.workStateLines?.length ?? 0) === 0) return '';
+  const newest = input.prompts.at(-1);
+  if (!newest) return '';
+  const first = input.prompts[0].isFirstOfSession && input.prompts.length > 1 ? input.prompts[0] : undefined;
+  const between = input.prompts.slice(first ? 1 : 0, -1);
 
-  // Keep the original request and the newest prompts, dropping middle ones
-  // first so a correction still comes last.
-  let keptPrompts = prompts;
-  let omittedPrompts = input.omittedPrompts ?? 0;
-  if (prompts.length > COMPACTION_NOTE_PROMPT_LINES) {
-    const middleCount = prompts.length - COMPACTION_NOTE_PROMPT_LINES;
-    keptPrompts = [prompts[0], ...prompts.slice(prompts.length - (COMPACTION_NOTE_PROMPT_LINES - 1))];
-    omittedPrompts += middleCount;
+  const omittedLine = (count: number): string =>
+    `${count} other stored request${count === 1 ? '' : 's'} of this session not shown; search memory with type "prompts" to find ${count === 1 ? 'it' : 'them'}.`;
+  const render = (parts: { workState: string; first: string; omittedCount: number; between: string[]; newest: string }): string => [
+    ...NOTE_OPENING,
+    parts.workState,
+    parts.first,
+    parts.omittedCount > 0 ? omittedLine(parts.omittedCount) : '',
+    ...parts.between,
+    parts.newest,
+    NOTE_CLOSING,
+  ].filter(Boolean).join(LINE_BREAK);
+
+  // Measured with every line the note can need, so adding one later never
+  // pushes it over: the line that counts omitted requests, and a work-state
+  // section cut down to its heading and its own count.
+  const workStateMinimum = input.renderWorkState(0);
+  const storedPromptCount = input.prompts.length + input.unattributedPromptCount;
+  const frame = render({ workState: workStateMinimum, first: '', omittedCount: storedPromptCount, between: [], newest: '' });
+  let room = input.characterLimit - frame.length;
+
+  const newestLabel = newest.isFirstOfSession ? 'First and latest recorded request' : 'Latest recorded request';
+  const firstLabel = 'First request';
+  // The newest request gets all that the first one leaves, and never quotes
+  // less than it: a long first request must not crowd out its own correction.
+  const wholeFirstLength = first ? renderPrompt(firstLabel, first, first.text).length + LINE_BREAK.length : 0;
+  const evenShare = Math.ceil((room + newestLabel.length - firstLabel.length) / 2);
+  const newestText = fitPrompt(newestLabel, newest, Math.max(evenShare, room - wholeFirstLength) - LINE_BREAK.length);
+  if (!newestText) return '';
+  room -= newestText.length + LINE_BREAK.length;
+
+  const firstText = first ? fitPrompt(firstLabel, first, room - LINE_BREAK.length) : '';
+  if (firstText) room -= firstText.length + LINE_BREAK.length;
+
+  // Whole or not at all, and no skipping: the left-out requests stay one run.
+  const betweenTexts: string[] = [];
+  for (const prompt of [...between].reverse()) {
+    const text = renderPrompt('Later request', prompt, prompt.text);
+    if (text.length + LINE_BREAK.length > room) break;
+    betweenTexts.unshift(text);
+    room -= text.length + LINE_BREAK.length;
   }
 
-  const workStateLines = (input.workStateLines ?? [])
-    .filter(line => line.trim().length > 0)
-    .map(line => line.trimEnd());
-  let keptWorkState = workStateLines.slice(0, COMPACTION_NOTE_WORK_STATE_LINES);
-  let omittedWorkState = workStateLines.length - keptWorkState.length;
-
-  const render = (): string => {
-    const lines: string[] = [NOTE_HEADING];
-    keptPrompts.forEach((prompt, index) => {
-      lines.push(promptLine(prompt, promptLabel(index, keptPrompts.length)));
-    });
-    if (omittedPrompts > 0) {
-      lines.push(`…${omittedPrompts} earlier request${omittedPrompts === 1 ? '' : 's'} not shown; search memory for ${omittedPrompts === 1 ? 'it' : 'them'}.`);
-    }
-    lines.push(NOTE_PRECEDENCE);
-    if (keptWorkState.length > 0) {
-      lines.push('Work state, last recorded for this project (not this thread):', ...keptWorkState);
-    }
-    if (omittedWorkState > 0) {
-      lines.push(`…${omittedWorkState} work-state line${omittedWorkState === 1 ? '' : 's'} not shown; read them with work_state_read.`);
-    }
-    lines.push(NOTE_CLOSING);
-    return lines.join('\n');
-  };
-
-  // Work state is the least important half: give its room to the prompts and
-  // closing words before dropping any request text.
-  let text = render();
-  while (text.length > limit && keptWorkState.length > 0) {
-    keptWorkState = keptWorkState.slice(0, -1);
-    omittedWorkState++;
-    text = render();
-  }
-  // Then give up the oldest later requests, keeping the original and newest.
-  while (text.length > limit && keptPrompts.length > 2) {
-    keptPrompts = [keptPrompts[0], ...keptPrompts.slice(2)];
-    omittedPrompts++;
-    text = render();
-  }
-  if (text.length <= limit) return text;
-
-  // The original and newest prompts alone can still be long; quote less of the
-  // original first, then the newest, never the record or the closing advice.
-  const quotedLimit = Math.max(80, COMPACTION_PROMPT_QUOTE_CHARACTER_LIMIT - (text.length - limit));
-  const requote = (): string => {
-    const lines: string[] = [NOTE_HEADING];
-    keptPrompts.forEach((prompt, index) => {
-      const clipped = clipUtf16(oneLine(prompt.text), quotedLimit);
-      lines.push(`${promptLabel(index, keptPrompts.length)} (prompt #${prompt.promptNumber}): "${clipped}"`);
-    });
-    if (omittedPrompts > 0) {
-      lines.push(`…${omittedPrompts} earlier request${omittedPrompts === 1 ? '' : 's'} not shown; search memory for ${omittedPrompts === 1 ? 'it' : 'them'}.`);
-    }
-    lines.push(NOTE_PRECEDENCE);
-    if (keptWorkState.length > 0) {
-      lines.push('Work state, last recorded for this project (not this thread):', ...keptWorkState);
-    }
-    if (omittedWorkState > 0) {
-      lines.push(`…${omittedWorkState} work-state line${omittedWorkState === 1 ? '' : 's'} not shown; read them with work_state_read.`);
-    }
-    lines.push(NOTE_CLOSING);
-    return lines.join('\n');
-  };
-  text = requote();
-  if (text.length <= limit) return text;
-  return clipUtf16(text, limit);
+  return render({
+    workState: workStateMinimum && input.renderWorkState(workStateMinimum.length + room),
+    first: firstText,
+    omittedCount: storedPromptCount - betweenTexts.length - 1 - (firstText ? 1 : 0),
+    between: betweenTexts,
+    newest: newestText,
+  });
 }

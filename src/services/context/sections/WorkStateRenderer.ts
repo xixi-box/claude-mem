@@ -20,6 +20,9 @@ export const WORK_STATE_SECTION_CHARACTER_LIMIT = 3_000;
 /** Heads the open lists in the SessionStart context; how to use work state is in the MCP server's instructions. */
 export const WORK_STATE_SECTION_HEADING = 'Work state, still open:';
 
+/** Heads them in a compaction note. The rows name no thread and nobody checked them, so it says both. */
+export const COMPACTION_NOTE_WORK_STATE_HEADING = 'Work state last recorded for this project, by any thread, not verified:';
+
 export interface FoldedWorkStateList {
   /** Latest value of every key written without a `task`. */
   state: WorkStateFields;
@@ -127,16 +130,6 @@ export function renderWorkStateLines(entries: WorkStateEntry[], nowEpoch: WorkSt
 }
 
 /**
- * Lines for the compaction note. The rows are project-wide, not per thread, so
- * each one says when it was last recorded rather than presenting it as
- * verified. Only the lists SessionStart would show are included.
- */
-export function renderCompactionWorkStateLines(entries: WorkStateEntry[], nowEpoch: WorkStateClock): string[] {
-  return renderWorkStateLines(entries.filter(entry => isSessionStartWorkStateList(entry.list_name)), nowEpoch)
-    .map(line => line.replace(', updated ', ', last recorded '));
-}
-
-/**
  * Whether the SessionStart section shows this list. Goals lists (owner-goals
  * and its past months), My Rules and My Focus show in My Work; their quotes
  * would fill this section. Approved rules reach agents through
@@ -155,10 +148,11 @@ export function buildWorkStateContextSection(
   entries: WorkStateEntry[],
   nowEpoch: WorkStateClock,
   characterLimit: number = WORK_STATE_SECTION_CHARACTER_LIMIT,
+  heading: string = WORK_STATE_SECTION_HEADING,
 ): string {
   const openLines = renderWorkStateLines(entries.filter(entry => isSessionStartWorkStateList(entry.list_name)), nowEpoch);
   if (openLines.length === 0) return '';
-  return fitWorkStateLines(WORK_STATE_SECTION_HEADING, openLines, characterLimit);
+  return fitWorkStateLines(heading, openLines, characterLimit);
 }
 
 /** `heading`, then as many of `lines` as fit in `characterLimit`, then how many were left out. */

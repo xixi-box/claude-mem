@@ -3,6 +3,8 @@ import type { Database } from 'bun:sqlite';
 import { logger } from '../../../utils/logger.js';
 import type { LatestPromptResult } from '../../../types/database.js';
 import { DEFAULT_PLATFORM_SOURCE } from '../../../shared/platform-source.js';
+import type { ThreadPrompt } from '../../../shared/compaction-note.js';
+import { isStoredPromptTextCut, MAIN_THREAD_AGENT_ID } from '../prompt-storage.js';
 import { VISIBLE_USER_PROMPT_SQL } from '../user-prompt-visibility.js';
 
 export function findRecentDuplicateUserPrompt(
@@ -33,44 +35,37 @@ export function findRecentDuplicateUserPrompt(
   return (stmt.get(sessionParam, promptText, cutoffEpoch) as LatestPromptResult | null) ?? undefined;
 }
 
-export interface CompactionPromptHistory {
-  /** The session's opening prompt and its newest prompts, oldest first. */
-  prompts: Array<{ promptNumber: number; text: string }>;
-  /** Prompts in the session that were not returned. */
-  omitted: number;
+export interface ThreadPromptHistory {
+  /** The main thread's prompts, oldest first. */
+  prompts: ThreadPrompt[];
+  /** Prompts stored before claude-mem recorded which thread sent one, or not captured by a hook. */
+  unattributedPromptCount: number;
 }
 
 /**
- * The stored prompts a compaction note quotes: this thread's own words only.
- * The first prompt is kept so the original request survives a long session,
- * then the newest prompts follow in order so a correction is last. Rows hidden
- * from every prompt reader (a retried legacy duplicate) are skipped the same
- * way they are skipped elsewhere.
+ * What the main thread of one session was asked. A host can send a child
+ * thread's prompt under its parent's session id (Codex does, with an
+ * agent_id): those are written by the parent agent, not by the user, and are
+ * left out. A prompt with no recorded thread is counted but not returned,
+ * since it may be a child's.
+ *
+ * Takes the row id of the session, not the host's session id: two hosts can
+ * use the same one.
  */
-export function getCompactionPromptHistory(
-  db: Database,
-  contentSessionId: string,
-  latestCount = 6,
-): CompactionPromptHistory {
-  const base = `
+export function getMainThreadPromptHistory(db: Database, sessionDbId: number): ThreadPromptHistory {
+  const rows = db.prepare(`
+    SELECT up.prompt_number AS promptNumber, up.prompt_text AS text, up.submitted_by_agent_id AS agentId
     FROM user_prompts up
-    WHERE up.content_session_id = ?
-      AND up.prompt_text IS NOT NULL
-      AND length(trim(up.prompt_text)) > 0
-      AND ${VISIBLE_USER_PROMPT_SQL}`;
-  const total = (db.prepare(`SELECT COUNT(*) AS count ${base}`).get(contentSessionId) as { count: number }).count;
-  if (total === 0) return { prompts: [], omitted: 0 };
-
-  const select = 'SELECT up.id, up.prompt_number AS promptNumber, up.prompt_text AS text';
-  const order = 'ORDER BY up.prompt_number ASC, up.created_at_epoch ASC, up.id ASC';
-  const first = db.prepare(`${select} ${base} ${order} LIMIT 1`).get(contentSessionId) as
-    { id: number; promptNumber: number; text: string } | undefined;
-  const latest = db.prepare(`${select} ${base} ORDER BY up.prompt_number DESC, up.created_at_epoch DESC, up.id DESC LIMIT ?`)
-    .all(contentSessionId, Math.max(1, Math.floor(latestCount))) as Array<{ id: number; promptNumber: number; text: string }>;
-
-  const byId = new Map<number, { promptNumber: number; text: string }>();
-  for (const row of [...latest].reverse()) byId.set(row.id, { promptNumber: row.promptNumber, text: row.text });
-  if (first) byId.set(first.id, { promptNumber: first.promptNumber, text: first.text });
-  const prompts = [...byId.values()].sort((a, b) => a.promptNumber - b.promptNumber);
-  return { prompts, omitted: Math.max(0, total - prompts.length) };
+    WHERE up.session_db_id = ?
+      AND (up.submitted_by_agent_id IS NULL OR up.submitted_by_agent_id = '${MAIN_THREAD_AGENT_ID}')
+      AND ${VISIBLE_USER_PROMPT_SQL}
+    ORDER BY up.prompt_number ASC, up.created_at_epoch ASC, up.id ASC
+  `).all(sessionDbId) as Array<{ promptNumber: number; text: string; agentId: string | null }>;
+  const prompts = rows.flatMap((row, index) => row.agentId === null ? [] : [{
+    promptNumber: row.promptNumber,
+    text: row.text,
+    isFirstOfSession: index === 0,
+    isStoredCopyCut: isStoredPromptTextCut(row.text),
+  }]);
+  return { prompts, unattributedPromptCount: rows.length - prompts.length };
 }
