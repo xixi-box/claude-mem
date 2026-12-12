@@ -4,8 +4,8 @@
 // commands and the judge's grouping input).
 //
 // One reader thread is kept per role and database folder and answers one read at a time. Starting and terminating a
-// thread per read left native memory behind in the worker: on Bun 1.3.14 on macOS, about 1.2 MB per read of a 387 MB
-// database and 2.6 MB of a 1.5 GB one (Bun 1.4.5: close to none). A refresh job makes a dozen or more of these reads.
+// thread per read left native memory behind in the worker: on Bun 1.3.14 on macOS, at least 1 MB per read of a 387 MB
+// database (Bun 1.4.5: close to none). A refresh job makes a dozen or more of these reads.
 // A read that misses its deadline retires the thread (bounded terminate), and the next read opens a replacement.
 import { createWorkViewReadWorker } from './WorkViewReadWorkerClient.js';
 
