@@ -93,21 +93,6 @@
             "async": true
           }
         ]
-      },
-      {
-        "matcher": "^Bash$",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "claude-mem",
-            "args": [
-              "hook",
-              "claude-code",
-              "tool-result-preview"
-            ],
-            "timeout": 10
-          }
-        ]
       }
     ],
     "PostToolUseFailure": [
