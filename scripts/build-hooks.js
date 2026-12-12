@@ -286,9 +286,6 @@ export function shellTemplateManifest(buildShellCommand, buildCodexWindowsComman
         },
         'UserPromptSubmit.0.0': claudeExecHook(['hook', 'claude-code', 'session-init'], { timeout: SESSION_INIT_HOOK_TIMEOUT_SECONDS }),
         'PostToolUse.0.0': claudeExecHook(['hook', 'claude-code', 'observation'], { timeout: 120, async: true }, '*'),
-        // Experimental result replacement has to be synchronous; it returns
-        // updatedToolOutput only when the opt-in setting is on.
-        'PostToolUse.1.0': claudeExecHook(['hook', 'claude-code', 'tool-result-preview'], { timeout: 10 }, '^Bash$'),
         // A tool call that fails (e.g. Bash exiting non-zero) is delivered here
         // instead of PostToolUse, so without it memory never sees a failed attempt.
         'PostToolUseFailure.0.0': claudeExecHook(['hook', 'claude-code', 'observation'], { timeout: 120, async: true }, '*'),

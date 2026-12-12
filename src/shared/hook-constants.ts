@@ -64,7 +64,7 @@ function isEnvFlagOn(value: string | undefined): boolean {
  * active here, and Stop is covered by its own switch
  * (isSummarizeDisabledByEnv below), not by these flags.
  *
- * - CLAUDE_MEM_DISABLE_TOOL_HOOKS=1 — both tool hooks
+ * - CLAUDE_MEM_DISABLE_TOOL_HOOKS=1 — every tool hook, the opt-in tool-result-preview included
  * - CLAUDE_MEM_DISABLE_OBSERVATION=1 — PostToolUse observation only
  * - CLAUDE_MEM_DISABLE_FILE_CONTEXT=1 — PreToolUse file-context only
  */

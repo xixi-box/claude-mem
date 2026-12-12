@@ -591,7 +591,7 @@ export interface SettingsDefaults {
   CLAUDE_MEM_DEDUP_MAX_SCAN: string;               // cap Tier-1 candidate scan per insert (logged when hit)
   CLAUDE_MEM_DEDUP_MAX_BACKFILL_ROWS: string;      // dedup-scan safety valve: skip a project larger than this (avoids OOM)
   CLAUDE_MEM_TOOL_USES_SEARCH_ENABLED: string; // opt-in raw-tool full-text index; applied on worker restart
-  CLAUDE_MEM_TOOL_RESULT_PREVIEW_ENABLED: string; // opt-in Claude Code Bash result preview via PostToolUse updatedToolOutput; no model call
+  CLAUDE_MEM_TOOL_RESULT_PREVIEW_ENABLED: string; // opt-in preview of Bash results Claude Code saved to a file; adds its hook to the installed hooks.json only while 'true'
   CLAUDE_MEM_TOOL_USES_RETENTION_DAYS: string;     // 0 = keep tool_uses forever; N = at worker start, drop rows older than N days that are linked to an observation
   CLAUDE_MEM_LOG_RETENTION_DAYS: string;           // 0 = keep daily logs forever; N = the worker deletes claude-mem-YYYY-MM-DD.log files older than N days, 5 min after start and daily
   CLAUDE_MEM_WORKER_AUTOSTART: string;

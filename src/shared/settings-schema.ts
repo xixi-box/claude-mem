@@ -162,8 +162,6 @@ export const SETTINGS_SCHEMA = {
     'For providers that summarize long tool outputs, turning this off skips the extra call and cuts those outputs, losing some details.', boolean),
   CLAUDE_MEM_SKIP_TOOLS: field('record-and-summarize', 'Tools excluded from recording',
     'Enter tool names separated by commas.', { kind: 'list' }),
-  CLAUDE_MEM_TOOL_RESULT_PREVIEW_ENABLED: field('record-and-summarize', 'Preview large Bash results',
-    'Opt-in experiment: in Claude Code, replace a large Bash result with a bounded preview that keeps exit codes, failures, warnings and verification lines, plus a reference to the original. Other hosts and tools are unchanged. No model call is made.', boolean),
   CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER: field('record-and-summarize', 'Quota Fallback',
     'Use this provider for new capture while the primary provider is unavailable, if the fallback can serve. Claude is the default and needs a login or key. If no provider can take the work, capture is skipped.', { kind: 'select', options: QUOTA_FALLBACK_OPTIONS.map(value => ({ value, label: value === 'off' ? 'Off' : PROVIDER_LABELS[value] })) }),
   CLAUDE_MEM_QUOTA_FALLBACK_MODEL: field('record-and-summarize', 'Fallback Claude Model',

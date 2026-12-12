@@ -74,7 +74,6 @@ export interface HookResult {
     permissionDecisionReason?: string;
     updatedInput?: Record<string, unknown>;
     updatedToolOutput?: unknown;
-    updatedMCPToolOutput?: unknown;
   };
   systemMessage?: string;
   decision?: 'block' | 'approve';
